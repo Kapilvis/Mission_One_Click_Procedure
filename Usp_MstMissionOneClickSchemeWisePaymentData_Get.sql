@@ -1,11 +1,11 @@
-﻿USE [SchoolEducationPortal3.0_PS]
+﻿USE [SchoolEducationPortal3.0_PS_11_09_26]
 GO
-/****** Object:  StoredProcedure [dbo].[Usp_MstMissionOneClickSchemeWisePaymentData_Get]    Script Date: 22-12-2026 17:38:34 ******/
+/****** Object:  StoredProcedure [dbo].[Usp_MstMissionOneClickSchemeWisePaymentData_Get]    Script Date: 22-12-2026 17:52:54 ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
 GO
-ALTER Procedure  [dbo].[Usp_MstMissionOneClickSchemeWisePaymentData_Get]
+ALTER PROCEDURE [dbo].[Usp_MstMissionOneClickSchemeWisePaymentData_Get]
 @AcademicYear INT,
 @SchemeTypeId INT,
 @SchemeId INT,
@@ -13,7 +13,8 @@ ALTER Procedure  [dbo].[Usp_MstMissionOneClickSchemeWisePaymentData_Get]
 @GeneratedByLoginId  VARCHAR(50),
 @GeneratedByIP VARCHAR(45),
 @DistrictId INT ,
-@OfficeTypeId INT
+@OfficeTypeId INT,
+@OfficeTypeLevelId INT  -- CWSN district level (Kapil, 2026-12): 3 = District, else HO
 AS
 BEGIN
 SET NOCOUNT ON;
@@ -1068,6 +1069,7 @@ SET NOCOUNT ON;
 		--============================================================================================
 			ELSE  IF (@SchemeCode = 'CWSN9TO12')
 			BEGIN
+				-- ============= COMMON (HO + District) =============
 
 						DECLARE @ProcessedStudentsCount int = 0,@BaneficaryEligiblityCount int = 0;
 
@@ -1086,6 +1088,295 @@ SET NOCOUNT ON;
 								@ePaymentOrderNo = 0
 
 					SELECT  @ePOSTATUS = StatusCode , @ePOMsg = StatusMessage  FROM #TEMP
+				-- ============= START For CWSN DISTRICT LEVEL (DEO 9-12) User: OfficeTypeLevelId = 3 =============
+				IF(@OfficeTypeLevelId = 3)
+				BEGIN
+					IF (@ePOSTATUS = 1)
+					BEGIN
+						-- CALCULATE AVAILABLE BUDGET FOR SCHEME
+						SET @TotalBudget = isnull((SELECT SUM(ISNULL(BUDGET.TotalBudgetRequested,0)) FROM TrnMissionOneClickBudgetAllocation BUDGET  with(nolock)
+													WHERE BUDGET.BudgetRequestStatus = 2 
+													AND BUDGET.IsActive = 1
+													AND BUDGET.OfficeTypeId = @OfficeTypeId
+													AND BUDGET.DistrictId = @DistrictId  -- District filter
+													AND BUDGET.SchemeTypeId = @SchemeTypeId
+													AND BUDGET.SchemeId = @SchemeId
+													AND BUDGET.AcademicYearId = @AcademicYear
+											),0)
+						 SELECT @ProcessedStudentsCount = ISNULL( COUNT(BUD.BeneficiaryId),0), @ProcessedBudget = ISNULL(SUM(ISNULL(BUD.BeneficiaryCreditAmount,0)),0) 
+												 FROM TrnMissionOneClickBeneficiaryePaymentProcess BUD  with(nolock)
+												 WHERE BUD.SchemeTypeId = @SchemeTypeId
+													   AND BUD.SchemeId = @SchemeId
+													   AND BUD.AcademicYear = @AcademicYear
+													   AND BUD.BaneficiaryCurrentStatus = 1
+													   AND BUD.BaneficiaryIsDeleted = 0
+													   AND BUD.BaneficiaryIsActive = 1
+													   AND BUD.ePaymentReprocessOrderNo = 0
+													   AND BUD.ePOGenerateByOfficeCode = @GeneratedByOffice
+						SET @AvailableBudget = isnull((@TotalBudget - @ProcessedBudget),0)
+
+						;WITH tblReadyForDisbursed AS( 
+								SELECT CWSN.StudentSamagraId,							
+									CWSN.TransportationAllowance + 
+									CWSN.BrailleStationeryMaterialAllowance +
+									CWSN.EscortAllowance +
+									CWSN.ReaderAllowance + 
+									CWSN.StipendAllowance AS TotalAllowance
+							FROM TrnSchemeCWSNDistribution CWSN WITH(NOLOCK)
+							INNER JOIN MstSchoolRegistration SRD WITH(NOLOCK) ON SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId  -- District filter
+							Inner JOIN MstStudentPromotion MSP ON MSP.SamagraId =CWSN.StudentSamagraId AND MSP.AcademicYear =CWSN.AcademicYear
+								AND CWSN.ClassId =Msp.ClassId AND CWSN.SchoolUdiceCode =Msp.SchoolUDISECode AND Msp.CurrentStatus=1
+							Inner JOIN RegStudent RS ON MSP.StudentId =RS.StudentId 
+							WHERE CWSN.AcademicYear = @AcademicYear
+								AND CAST(ISNULL(CWSN.StudentSamagraId, 0) AS BIGINT) != 0
+								AND CWSN.ClassId BETWEEN 9 AND 12
+								AND CWSN.IsActive = 1
+								AND CWSN.CertificateIssueAuthorityID = 1
+								AND CWSN.VerificationStatusId = 2
+								AND CWSN.SanctionStatus = 2
+								AND (CWSN.TransportationAllowance + 
+										CWSN.BrailleStationeryMaterialAllowance +
+										CWSN.EscortAllowance +
+										CWSN.ReaderAllowance + 
+										CWSN.StipendAllowance) !=0
+							AND CWSN.SchemeId = @SchemeId
+							AND RS.StudentNameEng NOT LIKE '%?%'
+							AND ISNULL(LTRIM(RTRIM(RS.AccountNo)),'') != ''
+							AND ISNULL(RS.BankId,0) != 0
+							AND LEN(LTRIM(RTRIM(RS.AccountNo))) >= 10
+							AND LEN(LTRIM(RTRIM(RS.IfscCode))) >= 11
+							AND isnull(CWSN.PaymentStatus,0) = 0
+							AND NOT EXISTS (SELECT 1 FROM RegStudentDuplicateBankAccountDetails DUPACC  with(nolock) WHERE DUPACC.SamagraId  = CWSN.StudentSamagraId AND CAST(ISNULL(DUPACC.SamagraId,0) AS INT) != 0)
+							AND NOT EXISTS (SELECT 1 FROM tblInvalidStudentData INVALID  with(nolock) WHERE INVALID.SamagraId = CWSN.StudentSamagraId AND  CAST(ISNULL(INVALID.SamagraId,0) AS INT) != 0 )
+							AND NOT EXISTS (SELECT 1 FROM TrnMissionOneClickBeneficiaryePaymentProcess BEN   with(nolock) WHERE  BEN.BeneficiaryId = CWSN.StudentSamagraId AND
+											BEN.AcademicYear = @AcademicYear AND BEN.SchemeId = @SchemeId 
+											AND BEN.SchemeTypeId = @SchemeTypeId AND BEN.BaneficiaryCurrentStatus = 1)  
+						),
+						 CumulativeAllowances AS (
+						SELECT 
+							StudentSamagraId,
+							TotalAllowance,
+							SUM(TotalAllowance) OVER (ORDER BY TotalAllowance  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS RunningTotal
+						FROM 
+							tblReadyForDisbursed
+					)
+					SELECT 
+						StudentSamagraId ,
+						TotalAllowance,
+						RunningTotal
+						INTO #tblCWSN_PaymentReady_Dist
+					FROM 
+						CumulativeAllowances
+					WHERE 
+						RunningTotal <= @AvailableBudget
+
+					SELECT 
+						@BaneficaryEligiblityCount = COUNT(StudentSamagraId) ,
+						@BaneficaryEligiblityAmount = SUM(TotalAllowance)
+					FROM 
+						#tblCWSN_PaymentReady_Dist
+					WHERE 
+						RunningTotal <= @AvailableBudget
+	
+
+						SET @RecordCount = 0;
+						
+						IF (@AvailableBudget >= @BaneficaryEligiblityAmount)
+						BEGIN
+							SET @RecordCount = (SELECT COUNT(StudentSamagraId) FROM #tblCWSN_PaymentReady_Dist)
+						END
+			
+						IF(@RecordCount > 0)
+						BEGIN
+							IF(@RecordCount > 99000)
+							BEGIN
+								SET @RecordCount = 99000
+							END
+
+							INSERT INTO TrnMissionOneClickBeneficiaryePaymentProcess (
+								AcademicYear ,SchemeTypeId ,SchemeId ,ePaymentOrderNo ,ePaymentReprocessOrderNo
+								,PaymentProcessByEPOFileName ,ePOGenerateByOfficeCode,ePaymentOrderRefrenceNo 
+								,BeneficiaryRefrenceNo 
+								,BeneficiaryCreditAmount ,BeneficiaryId ,BeneficiaryName 
+								,BeneficiaryAddress ,BankIFSCCode ,BankName ,BankAccountNo ,NPCIUserId ,NPCIUserName
+								,SchemeCode ,PaymentMode ,Narration ,BaneficiaryIsActive, BaneficiaryCurrentStatus 
+								,CreatedOn ,CreatedByOffice ,CreatedByIP ,PaymentStatusId ,PaymentStatusOn,BaneficiaryIsDeleted
+								,GeneratedByLoginId
+							)
+							SELECT  TOP (@RecordCount)
+								@AcademicYear, @SchemeTypeId,@SchemeId , TMP.ePaymentNumber ,TMP.ePaymentReprocessNumber 
+								,TMP.ePOFileName ,@GeneratedByOffice, TMP.EpoReferenceNo ,
+								'S' + TMP.EpoReferenceNo + RIGHT('00000' + CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS VARCHAR(5)), 5) + 'E' ,
+								ISNULL((CWSN.TransportationAllowance + 
+								 CWSN.BrailleStationeryMaterialAllowance +
+								 CWSN.EscortAllowance +
+								 CWSN.ReaderAllowance + 
+								 CWSN.StipendAllowance),0) ,CWSN.StudentSamagraId ,RS.StudentNameEng,
+								LEFT(CWSN.StudentSamagraId, 100),RS.IfscCode, MB.BankName ,RS.AccountNo ,@NPCIUserId ,@NPCIUserName 
+								,@SchemeCode ,'A' , @SchemeName +' Payment' ,1, 1
+								,GETDATE() ,@GeneratedByOffice ,@GeneratedByIP ,1 ,GETDATE(),0,@GeneratedByLoginId
+							FROM TrnSchemeCWSNDistribution CWSN
+							INNER JOIN MstSchoolRegistration SRD WITH(NOLOCK) ON SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId  -- District filter
+							Inner JOIN MstStudentPromotion MSP ON MSP.SamagraId =CWSN.StudentSamagraId AND MSP.AcademicYear =CWSN.AcademicYear
+								AND CWSN.ClassId =Msp.ClassId AND CWSN.SchoolUdiceCode =Msp.SchoolUDISECode AND Msp.CurrentStatus=1
+							Inner JOIN RegStudent RS ON MSP.StudentId =RS.StudentId 
+							INNER JOIN MstBank MB  WITH(NOLOCK) ON RS.BANKID= MB.BANKID AND RS.BANKID != 0
+							INNER JOIN #tblCWSN_PaymentReady_Dist PR ON CWSN.StudentSamagraId = PR.StudentSamagraId
+							INNER JOIN #TEMP TMP WITH(NOLOCK) ON CWSN.SchemeId = TMP.SchemeId AND CWSN.AcademicYear = TMP.AcademicYear
+							WHERE CWSN.AcademicYear = @AcademicYear
+							AND CWSN.SchemeId = @SchemeId
+							AND CWSN.VerificationStatusId = 2
+							AND CWSN.SanctionStatus = 2
+							and cast(ISNULL(CWSN.StudentSamagraId, 0) AS BIGINT )!= 0
+							AND CWSN.IsActive =1 
+							AND CWSN.ClassId BETWEEN 9 AND 12
+							AND CWSN.CertificateIssueAuthorityID = 1
+							AND (CWSN.TransportationAllowance + 
+								 CWSN.BrailleStationeryMaterialAllowance +
+								 CWSN.EscortAllowance +
+								 CWSN.ReaderAllowance + 
+								 CWSN.StipendAllowance) != 0 
+							AND RS.StudentNameEng NOT LIKE '%?%'
+							AND ISNULL(LTRIM(RTRIM(RS.AccountNo)),'') != ''
+							AND ISNULL(RS.BankId,0) != 0
+							AND LEN(LTRIM(RTRIM(RS.AccountNo))) >= 10
+							AND LEN(LTRIM(RTRIM(RS.IfscCode))) >= 11
+							AND isnull(CWSN.PaymentStatus,0) = 0
+							AND NOT EXISTS (SELECT 1 FROM RegStudentDuplicateBankAccountDetails DUPACC  with(nolock) WHERE DUPACC.SamagraId  = CWSN.StudentSamagraId AND CAST(ISNULL(DUPACC.SamagraId,0) AS INT) != 0)
+							AND NOT EXISTS (SELECT 1 FROM tblInvalidStudentData INVALID  with(nolock) WHERE INVALID.SamagraId = CWSN.StudentSamagraId AND  CAST(ISNULL(INVALID.SamagraId,0) AS INT) != 0 )
+							AND NOT EXISTS (SELECT 1 FROM TrnMissionOneClickBeneficiaryePaymentProcess BEN   with(nolock) WHERE  BEN.BeneficiaryId = CWSN.StudentSamagraId AND
+											BEN.AcademicYear = @AcademicYear AND BEN.SchemeId = @SchemeId 
+											AND BEN.SchemeTypeId = @SchemeTypeId AND BEN.BaneficiaryCurrentStatus = 1)  
+							
+							-- SET BANIFICIARY COUNT AND AMOUNT
+							SELECT 
+								@TotalBenficiaryCount = ISNULL(COUNT(PP.PaymentProcessId),0),
+								@TotalBeneficiaryAmount = ISNULL(SUM(PP.BeneficiaryCreditAmount),0)
+							FROM 
+								TrnMissionOneClickBeneficiaryePaymentProcess PP 
+								INNER JOIN #TEMP TMP 
+								ON PP.AcademicYear = TMP.AcademicYear 
+								AND PP.SchemeId = TMP.SchemeId 
+								AND PP.SchemeTypeId = TMP.SchemeTypeId
+								AND PP.PaymentProcessByEPOFileName = TMP.ePOFileName
+								AND PP.BaneficiaryCurrentStatus = 1
+							IF(@TotalBenficiaryCount = 0)
+							BEGIN
+								SELECT CAST(0 AS BIT) AS ResponseStatus, 'Student Not Found!' AS ResponseMsg, @ePOMsg as EmpFileMsg
+								END
+							ELSE
+							BEGIN
+								-- ADD EPO DATA 
+								INSERT INTO TrnMissionOneClickEPaymentOrder(
+								SchemeTypeId ,SchemeId ,AcademicYear ,ePOGenerateByOfficeCode ,ePaymentOrderNo ,ePaymentReprocessOrderNo
+								,ePOPaymentFileSrNo ,ePaymentFileName ,ePOAmount ,ePOBeneficiaryCount ,AgencyCode ,ePOIsActive ,
+								OrderGeneratedOn ,OrderGeneratedByOfficeCode ,OrderGeneratedByIP ,ePOIsDeleted
+								,ePOIsLock,IsForwardToBank,IsDigitalySingned,IsAcknowledgementReceived,IsResponseFileReceived,IsFileForwardForReprocess,
+								GeneratedByLoginId)
+
+								SELECT @SchemeTypeId ,@SchemeId ,@AcademicYear ,@GeneratedByOffice, TMP.ePaymentNumber  ,TMP.ePaymentReprocessNumber
+								,TMP.ePOPaymentFileSrNo ,TMP.ePOFileName ,@TotalBeneficiaryAmount ,@TotalBenficiaryCount ,@AgencyCode ,1
+								,GETDATE() ,@GeneratedByOffice ,@GeneratedByIP , 0,0,0,0,0,0,0,@GeneratedByLoginId FROM #TEMP TMP
+
+								-- update Records into Student Table
+								UPDATE CWSN
+								SET CWSN.PaymentStatus = 1
+								, CWSN.PaymentResponseDate = GETDATE()
+								, CWSN.PaymentFileName = TMP.ePOFileName
+								FROM 
+									TrnSchemeCWSNDistribution CWSN 
+								INNER JOIN
+									TrnMissionOneClickBeneficiaryePaymentProcess PP  with(nolock) ON CWSN.StudentSamagraId = PP.BeneficiaryId
+									and CWSN.AcademicYear = PP.AcademicYear
+								INNER JOIN #TEMP TMP 
+									ON PP.AcademicYear = TMP.AcademicYear 
+									AND PP.SchemeId = TMP.SchemeId 
+									AND PP.SchemeTypeId = TMP.SchemeTypeId
+									AND PP.PaymentProcessByEPOFileName = TMP.ePOFileName
+									AND PP.BaneficiaryCurrentStatus = 1
+									AND ISNULL(CWSN.PaymentStatus,0) = 0
+
+
+
+								-- SELECT FINAL STATUS 
+								SELECT CAST(1 AS BIT) AS ResponseStatus, 'Data found Successfully!' AS ResponseMsg, @ePOMsg as EmpFileMsg
+				
+									-- SELECT DEBITOR DATA
+								SELECT
+									TMP.StatusCode AS FileGenerateStatus
+									,TMP.EpoReferenceNo 
+									,TMP.ePaymentNumber
+									,TMP.ePaymentReprocessNumber
+									,TMP.ePOFileName
+									,MB.BankName AS [BANK_NAME] 
+									,SS.BankAccountNo AS [ACCOUNT_DEBIT]
+									,@TotalBenficiaryCount AS [CREDIT_COUNT]
+									,CAST((ISNULL(@TotalBeneficiaryAmount,0) * 100) AS BIGINT) AS [DEBIT_AMOUNT] -- ( [DEBIT_AMOUNT] IN PAISA (RS * 100))
+									,LEFT(SS.SpecialSchemeEng +' Payment', 50) AS [DEBIT_NARRATION]
+									,TMP.ePOFileName AS [DEBIT_REFERENCE]
+									,MD.DistrictNameEng AS [DISTRICT]
+									,'' AS EMAIL
+									,SS.BankIFSCCode AS [IFSC_CODE_DEBIT]
+									,REPLACE(CONVERT(VARCHAR(10), GETDATE(), 103), '/', '') AS  [TRAN_DATE]
+									,MS.StateNameEng AS [STATE]
+
+								FROM MstSSSpecialScheme SS  WITH(NOLOCK)
+								INNER JOIN 
+									MstBank MB WITH (NOLOCK) ON SS.BankId = MB.BankId
+								INNER JOIN 
+									MstYear MY WITH (NOLOCK) ON SS.AcademicYear = MY.AcademicYear
+								LEFT JOIN 
+									MstState MS WITH (NOLOCK) ON SS.BankStateId = MS.StateId
+								LEFT JOIN 
+									MstDistricts MD WITH (NOLOCK) ON SS.BankDistrictId = MD.DistrictId
+								LEFT JOIN 
+									#TEMP TMP WITH (NOLOCK) ON SS.SpecialSchemeId = TMP.SchemeId
+			
+								WHERE 
+									SS.SpecialSchemeId = @SchemeId
+									AND MY.YearNo = @AcademicYear
+
+								-- SELECT CREDITOR DATA
+								SELECT 
+					
+									PP.BankAccountNo [ACCOUNT_CREDIT],
+									PP.BeneficiaryAddress AS [ADDRESS],
+									CONVERT(BIGINT,(PP.BeneficiaryCreditAmount * 100)) AS [CREDIT_AMOUNT], -- IN PAISA  (RS *100)
+									PP.BeneficiaryRefrenceNo AS [CREDIT_REFERENCE],
+									PP.BankIFSCCode AS [IFSC_CODE_CREDIT],
+									PP.BeneficiaryName AS [NAME],
+									PP.PaymentMode AS [PAYMENT_MODE],
+									LEFT(PP.Narration,50) AS [NARRATION],
+									PP.NPCIUserId AS [NPCI_USER_ID],
+									PP.NPCIUserName AS [NPCI_USER_NAME],
+									PP.BankName AS [CREDIT_BANK_NAME], 
+									PP.SchemeCode AS [SCHEME_CODE]
+								FROM 
+									TrnMissionOneClickBeneficiaryePaymentProcess PP WITH(NOLOCK)
+								INNER JOIN #TEMP TMP 
+									ON PP.AcademicYear = TMP.AcademicYear 
+									AND PP.SchemeId = TMP.SchemeId 
+									AND PP.SchemeTypeId = TMP.SchemeTypeId
+									AND PP.PaymentProcessByEPOFileName = TMP.ePOFileName
+									AND PP.BaneficiaryCurrentStatus = 1
+							END
+						END
+						ELSE
+						BEGIN
+							SET @ResponseStatus = 0;
+							SET @ResponseMsg = 'Budget Not Available!'
+
+							SELECT @ResponseStatus AS ResponseStatus, @ResponseMsg AS ResponseMsg, @ePOMsg as EmpFileMsg
+						END
+						
+						DROP TABLE #tblCWSN_PaymentReady_Dist;
+
+					END
+				END
+				-- ============= END For CWSN DISTRICT LEVEL (DEO 9-12) User =============
+				-- ============= START For CWSN STATE (HO / CPI) User =============
+				ELSE IF(@OfficeTypeLevelId = 1)  -- HO / State level (Kapil, 2026-12)
+				BEGIN
 					IF (@ePOSTATUS = 1)
 					BEGIN
 						-- CALCULATE AVAILABLE BUDGET FOR SCHEME
@@ -1365,12 +1656,15 @@ SET NOCOUNT ON;
 
 					END
 			END
+				-- ============= END For CWSN STATE (HO / CPI) User =============
+			END
 
 		--============================================================================================
 		--=========================== CWSN SCHEME DISTRIBUTIOIN 1 TO 8 ==============================
 		--============================================================================================
 			ELSE  IF (@SchemeCode = 'CWSN1TO8')
 			BEGIN
+				-- ============= COMMON (HO + District) =============
 
 						DECLARE @CWSN1To8ProcessedStudentsCount int = 0, @CWSN1To8BaneficaryEligiblityCount int = 0;
 
@@ -1389,6 +1683,292 @@ SET NOCOUNT ON;
 								@ePaymentOrderNo = 0
 
 					SELECT  @ePOSTATUS = StatusCode , @ePOMsg = StatusMessage  FROM #TEMP
+				-- ============= START For CWSN DISTRICT LEVEL (DPC 1-8) User: OfficeTypeLevelId = 3 =============
+				IF(@OfficeTypeLevelId = 3)
+				BEGIN
+					IF (@ePOSTATUS = 1)
+					BEGIN
+						-- CALCULATE AVAILABLE BUDGET FOR SCHEME
+						SET @TotalBudget = isnull((SELECT SUM(ISNULL(BUDGET.TotalBudgetRequested,0)) FROM TrnMissionOneClickBudgetAllocation BUDGET  with(nolock)
+													WHERE BUDGET.BudgetRequestStatus = 2 
+													AND BUDGET.IsActive = 1
+													AND BUDGET.OfficeTypeId = @OfficeTypeId
+													AND BUDGET.DistrictId = @DistrictId  -- District filter
+													AND BUDGET.SchemeTypeId = @SchemeTypeId
+													AND BUDGET.SchemeId = @SchemeId
+													AND BUDGET.AcademicYearId = @AcademicYear
+											),0)
+						 SELECT @CWSN1To8ProcessedStudentsCount = ISNULL( COUNT(BUD.BeneficiaryId),0), @ProcessedBudget = ISNULL(SUM(ISNULL(BUD.BeneficiaryCreditAmount,0)),0) 
+												 FROM TrnMissionOneClickBeneficiaryePaymentProcess BUD  with(nolock)
+												 WHERE BUD.SchemeTypeId = @SchemeTypeId
+													   AND BUD.SchemeId = @SchemeId
+													   AND BUD.AcademicYear = @AcademicYear
+													   AND BUD.BaneficiaryCurrentStatus = 1
+													   AND BUD.BaneficiaryIsDeleted = 0
+													   AND BUD.BaneficiaryIsActive = 1
+													   AND BUD.ePaymentReprocessOrderNo = 0
+													   AND BUD.ePOGenerateByOfficeCode = @GeneratedByOffice
+						SET @AvailableBudget = isnull((@TotalBudget - @ProcessedBudget),0)
+
+						;WITH tblReadyForDisbursed AS( 
+								SELECT CWSN.StudentSamagraId,							
+									CWSN.TransportationAllowance + 
+									CWSN.EscortAllowance +
+									CWSN.ReaderAllowance + 
+									CWSN.StipendAllowance AS TotalAllowance
+							FROM TrnSchemeCWSNDistribution CWSN WITH(NOLOCK)
+							INNER JOIN MstSchoolRegistration SRD WITH(NOLOCK) ON SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId  -- District filter
+							Inner JOIN MstStudentPromotion MSP ON MSP.SamagraId =CWSN.StudentSamagraId AND MSP.AcademicYear =CWSN.AcademicYear
+								AND CWSN.ClassId =Msp.ClassId AND CWSN.SchoolUdiceCode =Msp.SchoolUDISECode AND Msp.CurrentStatus=1
+							Inner JOIN RegStudent RS ON MSP.StudentId =RS.StudentId 
+							WHERE CWSN.AcademicYear = @AcademicYear
+								AND CAST(ISNULL(CWSN.StudentSamagraId, 0) AS BIGINT) != 0
+								AND CWSN.ClassId BETWEEN 1 AND 8
+								AND CWSN.IsActive = 1
+								AND CWSN.CertificateIssueAuthorityID = 1
+								AND CWSN.VerificationStatusId = 2
+								AND CWSN.SanctionStatus = 2
+								AND (CWSN.TransportationAllowance + 
+										CWSN.EscortAllowance +
+										CWSN.ReaderAllowance + 
+										CWSN.StipendAllowance) !=0
+							AND CWSN.SchemeId = @SchemeId
+							AND RS.StudentNameEng NOT LIKE '%?%'
+							AND ISNULL(LTRIM(RTRIM(RS.AccountNo)),'') != ''
+							AND ISNULL(RS.BankId,0) != 0
+							AND LEN(LTRIM(RTRIM(RS.AccountNo))) >= 10
+							AND LEN(LTRIM(RTRIM(RS.IfscCode))) >= 11
+							AND isnull(CWSN.PaymentStatus,0) = 0
+							AND NOT EXISTS (SELECT 1 FROM RegStudentDuplicateBankAccountDetails DUPACC  with(nolock) WHERE DUPACC.SamagraId  = CWSN.StudentSamagraId AND CAST(ISNULL(DUPACC.SamagraId,0) AS INT) != 0)
+							AND NOT EXISTS (SELECT 1 FROM tblInvalidStudentData INVALID  with(nolock) WHERE INVALID.SamagraId = CWSN.StudentSamagraId AND  CAST(ISNULL(INVALID.SamagraId,0) AS INT) != 0 )
+							AND NOT EXISTS (SELECT 1 FROM TrnMissionOneClickBeneficiaryePaymentProcess BEN   with(nolock) WHERE  BEN.BeneficiaryId = CWSN.StudentSamagraId AND
+											BEN.AcademicYear = @AcademicYear AND BEN.SchemeId = @SchemeId 
+											AND BEN.SchemeTypeId = @SchemeTypeId AND BEN.BaneficiaryCurrentStatus = 1)  
+						),
+						 CumulativeAllowances AS (
+						SELECT 
+							StudentSamagraId,
+							TotalAllowance,
+							SUM(TotalAllowance) OVER (ORDER BY TotalAllowance  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS RunningTotal
+						FROM 
+							tblReadyForDisbursed
+					)
+					SELECT 
+						StudentSamagraId ,
+						TotalAllowance,
+						RunningTotal
+						INTO #tblCWSN1To8_PaymentReady_Dist
+					FROM 
+						CumulativeAllowances
+					WHERE 
+						RunningTotal <= @AvailableBudget
+
+					SELECT 
+						@CWSN1To8BaneficaryEligiblityCount = COUNT(StudentSamagraId) ,
+						@BaneficaryEligiblityAmount = SUM(TotalAllowance)
+					FROM 
+						#tblCWSN1To8_PaymentReady_Dist
+					WHERE 
+						RunningTotal <= @AvailableBudget
+	
+
+						SET @RecordCount = 0;
+						
+						IF (@AvailableBudget >= @BaneficaryEligiblityAmount)
+						BEGIN
+							SET @RecordCount = (SELECT COUNT(StudentSamagraId) FROM #tblCWSN1To8_PaymentReady_Dist)
+						END
+			
+						IF(@RecordCount > 0)
+						BEGIN
+							IF(@RecordCount > 99000)
+							BEGIN
+								SET @RecordCount = 99000
+							END
+
+							INSERT INTO TrnMissionOneClickBeneficiaryePaymentProcess (
+								AcademicYear ,SchemeTypeId ,SchemeId ,ePaymentOrderNo ,ePaymentReprocessOrderNo
+								,PaymentProcessByEPOFileName ,ePOGenerateByOfficeCode,ePaymentOrderRefrenceNo 
+								,BeneficiaryRefrenceNo 
+								,BeneficiaryCreditAmount ,BeneficiaryId ,BeneficiaryName 
+								,BeneficiaryAddress ,BankIFSCCode ,BankName ,BankAccountNo ,NPCIUserId ,NPCIUserName
+								,SchemeCode ,PaymentMode ,Narration ,BaneficiaryIsActive, BaneficiaryCurrentStatus 
+								,CreatedOn ,CreatedByOffice ,CreatedByIP ,PaymentStatusId ,PaymentStatusOn,BaneficiaryIsDeleted
+								,GeneratedByLoginId
+							)
+							SELECT  TOP (@RecordCount)
+								@AcademicYear, @SchemeTypeId,@SchemeId , TMP.ePaymentNumber ,TMP.ePaymentReprocessNumber 
+								,TMP.ePOFileName ,@GeneratedByOffice, TMP.EpoReferenceNo ,
+								'S' + TMP.EpoReferenceNo + RIGHT('00000' + CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS VARCHAR(5)), 5) + 'E' ,
+								ISNULL((CWSN.TransportationAllowance + 
+								 CWSN.EscortAllowance +
+								 CWSN.ReaderAllowance + 
+								 CWSN.StipendAllowance),0) 
+								,CWSN.StudentSamagraId ,RS.StudentNameEng,
+								LEFT(CWSN.StudentSamagraId, 100),RS.IfscCode, MB.BankName ,RS.AccountNo ,@NPCIUserId ,@NPCIUserName 
+								,@SchemeCode ,'A' , @SchemeName +' Payment' ,1, 1
+								,GETDATE() ,@GeneratedByOffice ,@GeneratedByIP ,1 ,GETDATE(),0,@GeneratedByLoginId
+							FROM TrnSchemeCWSNDistribution CWSN
+							INNER JOIN MstSchoolRegistration SRD WITH(NOLOCK) ON SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId  -- District filter
+							Inner JOIN MstStudentPromotion MSP ON MSP.SamagraId =CWSN.StudentSamagraId AND MSP.AcademicYear =CWSN.AcademicYear
+								AND CWSN.ClassId =Msp.ClassId AND CWSN.SchoolUdiceCode =Msp.SchoolUDISECode AND Msp.CurrentStatus=1
+							Inner JOIN RegStudent RS ON MSP.StudentId =RS.StudentId 
+
+							INNER JOIN MstBank MB  WITH(NOLOCK) ON RS.BANKID= MB.BANKID AND RS.BANKID != 0
+							INNER JOIN #tblCWSN1To8_PaymentReady_Dist PR ON CWSN.StudentSamagraId = PR.StudentSamagraId
+							INNER JOIN #TEMP TMP WITH(NOLOCK) ON CWSN.SchemeId = TMP.SchemeId AND CWSN.AcademicYear = TMP.AcademicYear
+							WHERE CWSN.AcademicYear = @AcademicYear
+							AND CWSN.SchemeId = @SchemeId
+							AND CWSN.VerificationStatusId = 2
+							AND CWSN.SanctionStatus = 2
+							and cast(ISNULL(CWSN.StudentSamagraId, 0) AS BIGINT )!= 0
+							AND CWSN.IsActive =1 
+							AND CWSN.ClassId BETWEEN 1 AND 8
+							AND CWSN.CertificateIssueAuthorityID = 1
+							AND (CWSN.TransportationAllowance + 
+								 CWSN.EscortAllowance +
+								 CWSN.ReaderAllowance + 
+								 CWSN.StipendAllowance) != 0 
+							AND RS.StudentNameEng NOT LIKE '%?%'
+							AND ISNULL(LTRIM(RTRIM(RS.AccountNo)),'') != ''
+							AND ISNULL(RS.BankId,0) != 0
+							AND LEN(LTRIM(RTRIM(RS.AccountNo))) >= 10
+							AND LEN(LTRIM(RTRIM(RS.IfscCode))) >= 11
+							AND isnull(CWSN.PaymentStatus,0) = 0
+							AND NOT EXISTS (SELECT 1 FROM RegStudentDuplicateBankAccountDetails DUPACC  with(nolock) WHERE DUPACC.SamagraId  = CWSN.StudentSamagraId AND CAST(ISNULL(DUPACC.SamagraId,0) AS INT) != 0)
+							AND NOT EXISTS (SELECT 1 FROM tblInvalidStudentData INVALID  with(nolock) WHERE INVALID.SamagraId = CWSN.StudentSamagraId AND  CAST(ISNULL(INVALID.SamagraId,0) AS INT) != 0 )
+							AND NOT EXISTS (SELECT 1 FROM TrnMissionOneClickBeneficiaryePaymentProcess BEN   with(nolock) WHERE  BEN.BeneficiaryId = CWSN.StudentSamagraId AND
+											BEN.AcademicYear = @AcademicYear AND BEN.SchemeId = @SchemeId 
+											AND BEN.SchemeTypeId = @SchemeTypeId AND BEN.BaneficiaryCurrentStatus = 1)  
+							
+							-- SET BANIFICIARY COUNT AND AMOUNT
+							SELECT 
+								@TotalBenficiaryCount = ISNULL(COUNT(PP.PaymentProcessId),0),
+								@TotalBeneficiaryAmount = ISNULL(SUM(PP.BeneficiaryCreditAmount),0)
+							FROM 
+								TrnMissionOneClickBeneficiaryePaymentProcess PP 
+								INNER JOIN #TEMP TMP 
+								ON PP.AcademicYear = TMP.AcademicYear 
+								AND PP.SchemeId = TMP.SchemeId 
+								AND PP.SchemeTypeId = TMP.SchemeTypeId
+								AND PP.PaymentProcessByEPOFileName = TMP.ePOFileName
+								AND PP.BaneficiaryCurrentStatus = 1
+							IF(@TotalBenficiaryCount = 0)
+							BEGIN
+								SELECT CAST(0 AS BIT) AS ResponseStatus, 'Student Not Found!' AS ResponseMsg, @ePOMsg as EmpFileMsg
+								END
+							ELSE
+							BEGIN
+								-- ADD EPO DATA 
+								INSERT INTO TrnMissionOneClickEPaymentOrder(
+								SchemeTypeId ,SchemeId ,AcademicYear ,ePOGenerateByOfficeCode ,ePaymentOrderNo ,ePaymentReprocessOrderNo
+								,ePOPaymentFileSrNo ,ePaymentFileName ,ePOAmount ,ePOBeneficiaryCount ,AgencyCode ,ePOIsActive ,
+								OrderGeneratedOn ,OrderGeneratedByOfficeCode ,OrderGeneratedByIP ,ePOIsDeleted
+								,ePOIsLock ,IsForwardToBank ,IsDigitalySingned ,IsAcknowledgementReceived ,IsResponseFileReceived, IsFileForwardForReprocess, GeneratedByLoginId)
+
+								SELECT @SchemeTypeId ,@SchemeId ,@AcademicYear ,@GeneratedByOffice, TMP.ePaymentNumber  ,TMP.ePaymentReprocessNumber
+								,TMP.ePOPaymentFileSrNo ,TMP.ePOFileName ,@TotalBeneficiaryAmount ,@TotalBenficiaryCount ,@AgencyCode ,1
+								,GETDATE() ,@GeneratedByOffice ,@GeneratedByIP , 0,0,0,0,0,0,0,@GeneratedByLoginId FROM #TEMP TMP
+
+								-- update Records into Student Table
+								UPDATE CWSN
+								SET CWSN.PaymentStatus = 1
+								, CWSN.PaymentResponseDate = GETDATE()
+								, CWSN.PaymentFileName = TMP.ePOFileName
+								FROM 
+									TrnSchemeCWSNDistribution CWSN 
+								INNER JOIN
+									TrnMissionOneClickBeneficiaryePaymentProcess PP  with(nolock) ON CWSN.StudentSamagraId = PP.BeneficiaryId
+									and CWSN.AcademicYear = PP.AcademicYear
+								INNER JOIN #TEMP TMP 
+									ON PP.AcademicYear = TMP.AcademicYear 
+									AND PP.SchemeId = TMP.SchemeId 
+									AND PP.SchemeTypeId = TMP.SchemeTypeId
+									AND PP.PaymentProcessByEPOFileName = TMP.ePOFileName
+									AND PP.BaneficiaryCurrentStatus = 1
+									AND ISNULL(CWSN.PaymentStatus,0) = 0
+
+
+
+								-- SELECT FINAL STATUS 
+								SELECT CAST(1 AS BIT) AS ResponseStatus, 'Data found Successfully!' AS ResponseMsg, @ePOMsg as EmpFileMsg
+				
+									-- SELECT DEBITOR DATA
+								SELECT
+									TMP.StatusCode AS FileGenerateStatus
+									,TMP.EpoReferenceNo 
+									,TMP.ePaymentNumber
+									,TMP.ePaymentReprocessNumber
+									,TMP.ePOFileName
+									,MB.BankName AS [BANK_NAME] 
+									,SS.BankAccountNo AS [ACCOUNT_DEBIT]
+									,@TotalBenficiaryCount AS [CREDIT_COUNT]
+									,CAST((ISNULL(@TotalBeneficiaryAmount,0) * 100) AS BIGINT) AS [DEBIT_AMOUNT] -- ( [DEBIT_AMOUNT] IN PAISA (RS * 100))
+									,LEFT(SS.SpecialSchemeEng +' Payment', 50) AS [DEBIT_NARRATION]
+									,TMP.ePOFileName AS [DEBIT_REFERENCE]
+									,MD.DistrictNameEng AS [DISTRICT]
+									,'' AS EMAIL
+									,SS.BankIFSCCode AS [IFSC_CODE_DEBIT]
+									,REPLACE(CONVERT(VARCHAR(10), GETDATE(), 103), '/', '') AS  [TRAN_DATE]
+									,MS.StateNameEng AS [STATE]
+
+								FROM MstSSSpecialScheme SS  WITH(NOLOCK)
+								INNER JOIN 
+									MstBank MB WITH (NOLOCK) ON SS.BankId = MB.BankId
+								INNER JOIN 
+									MstYear MY WITH (NOLOCK) ON SS.AcademicYear = MY.AcademicYear
+								LEFT JOIN 
+									MstState MS WITH (NOLOCK) ON SS.BankStateId = MS.StateId
+								LEFT JOIN 
+									MstDistricts MD WITH (NOLOCK) ON SS.BankDistrictId = MD.DistrictId
+								LEFT JOIN 
+									#TEMP TMP WITH (NOLOCK) ON SS.SpecialSchemeId = TMP.SchemeId
+			
+								WHERE 
+									SS.SpecialSchemeId = @SchemeId
+									AND MY.YearNo = @AcademicYear
+
+								-- SELECT CREDITOR DATA
+								SELECT 
+					
+									PP.BankAccountNo [ACCOUNT_CREDIT],
+									PP.BeneficiaryAddress AS [ADDRESS],
+									CONVERT(BIGINT,(PP.BeneficiaryCreditAmount * 100)) AS [CREDIT_AMOUNT], -- IN PAISA  (RS *100)
+									PP.BeneficiaryRefrenceNo AS [CREDIT_REFERENCE],
+									PP.BankIFSCCode AS [IFSC_CODE_CREDIT],
+									PP.BeneficiaryName AS [NAME],
+									PP.PaymentMode AS [PAYMENT_MODE],
+									LEFT(PP.Narration,50) AS [NARRATION],
+									PP.NPCIUserId AS [NPCI_USER_ID],
+									PP.NPCIUserName AS [NPCI_USER_NAME],
+									PP.BankName AS [CREDIT_BANK_NAME], 
+									PP.SchemeCode AS [SCHEME_CODE]
+								FROM 
+									TrnMissionOneClickBeneficiaryePaymentProcess PP WITH(NOLOCK)
+								INNER JOIN #TEMP TMP 
+									ON PP.AcademicYear = TMP.AcademicYear 
+									AND PP.SchemeId = TMP.SchemeId 
+									AND PP.SchemeTypeId = TMP.SchemeTypeId
+									AND PP.PaymentProcessByEPOFileName = TMP.ePOFileName
+									AND PP.BaneficiaryCurrentStatus = 1
+							END
+						END
+						ELSE
+						BEGIN
+							SET @ResponseStatus = 0;
+							SET @ResponseMsg = 'Budget Not Available!'
+
+							SELECT @ResponseStatus AS ResponseStatus, @ResponseMsg AS ResponseMsg, @ePOMsg as EmpFileMsg
+						END
+						
+						DROP TABLE #tblCWSN1To8_PaymentReady_Dist;
+
+					END
+				END
+				-- ============= END For CWSN DISTRICT LEVEL (DPC 1-8) User =============
+				-- ============= START For CWSN STATE (HO / CPI) User =============
+				ELSE IF(@OfficeTypeLevelId = 1)  -- HO / State level (Kapil, 2026-12)
+				BEGIN
 					IF (@ePOSTATUS = 1)
 					BEGIN
 						-- CALCULATE AVAILABLE BUDGET FOR SCHEME
@@ -1664,6 +2244,8 @@ SET NOCOUNT ON;
 						DROP TABLE #tblCWSN1To8_PaymentReady;
 
 					END
+				END
+				-- ============= END For CWSN STATE (HO / CPI) User =============
 			END
 		
 		--============================================================================================
@@ -2123,8 +2705,6 @@ SET NOCOUNT ON;
 								CumulativeAllowances WITH(NOLOCK)
 							WHERE 
 								RunningTotal <= @AvailableBudget
-
-							
 					END
 						
 					SELECT 

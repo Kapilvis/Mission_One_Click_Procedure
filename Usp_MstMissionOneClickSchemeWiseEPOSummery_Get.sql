@@ -1,4 +1,4 @@
-﻿USE [SchoolEducationPortal3.0_PS]
+﻿USE [SchoolEducationPortal3.0_PS_11_09_26]
 GO
 /****** Object:  StoredProcedure [dbo].[Usp_MstMissionOneClickSchemeWiseEPOSummery_Get]    Script Date: 22-12-2026 17:38:16 ******/
 SET ANSI_NULLS ON
@@ -12,7 +12,8 @@ ALTER Procedure  [dbo].[Usp_MstMissionOneClickSchemeWiseEPOSummery_Get]
 @SchemeId INT,
 @GeneratedByOffice VARCHAR(15),
 @DistrictId INT ,
-@OfficeTypeId INT
+@OfficeTypeId INT,
+@OfficeTypeLevelId INT  -- CWSN district level: 3 = District, else HO
 AS
 BEGIN
 SET nocount ON;
@@ -448,6 +449,7 @@ SET ARITHABORT ON;
 											WHERE BUDGET.BudgetRequestStatus = 2  
 											AND BUDGET.IsActive = 1
 											AND BUDGET.OfficeTypeId = @OfficeTypeId
+											AND (@OfficeTypeLevelId <> 3 OR BUDGET.DistrictId = @DistrictId)  -- CWSN district filter
 											AND BUDGET.SchemeTypeId = @SchemeTypeId
 											AND BUDGET.SchemeId = @SchemeId
 											AND BUDGET.AcademicYearId = @AcademicYear
@@ -526,6 +528,7 @@ SET ARITHABORT ON;
 										CWSN.ReaderAllowance + 
 										CWSN.StipendAllowance) !=0
 							AND CWSN.SchemeId = @SchemeId
+							AND (@OfficeTypeLevelId <> 3 OR EXISTS (SELECT 1 FROM MstSchoolRegistration SRD WITH(NOLOCK) WHERE SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId))  -- CWSN district filter
 							--Uncommented DUPACC by Sagar 15/12/2026
 							AND NOT EXISTS (SELECT 1 FROM RegStudentDuplicateBankAccountDetails DUPACC  with(nolock) WHERE DUPACC.SamagraId  = CWSN.StudentSamagraId AND ISNULL(PP.PaymentStatusId, 0) = 0 AND CAST(ISNULL(DUPACC.SamagraId,0) AS INT) != 0)
 							--AND NOT EXISTS (SELECT 1 FROM tblInvalidStudentData INVALID  with(nolock) WHERE INVALID.SamagraId = CWSN.StudentSamagraId AND  CAST(ISNULL(INVALID.SamagraId,0) AS INT) != 0 )
@@ -561,6 +564,7 @@ SET ARITHABORT ON;
 											WHERE BUDGET.BudgetRequestStatus = 2  
 											AND BUDGET.IsActive = 1
 											AND BUDGET.OfficeTypeId = @OfficeTypeId
+											AND (@OfficeTypeLevelId <> 3 OR BUDGET.DistrictId = @DistrictId)  -- CWSN district filter
 											AND BUDGET.SchemeTypeId = @SchemeTypeId
 											AND BUDGET.SchemeId = @SchemeId
 											AND BUDGET.AcademicYearId = @AcademicYear
@@ -634,6 +638,7 @@ SET ARITHABORT ON;
 										CWSN.ReaderAllowance + 
 										CWSN.StipendAllowance) !=0
 							AND CWSN.SchemeId = @SchemeId
+							AND (@OfficeTypeLevelId <> 3 OR EXISTS (SELECT 1 FROM MstSchoolRegistration SRD WITH(NOLOCK) WHERE SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId))  -- CWSN district filter
 							--AND CWSN.StudentName NOT LIKE '%?%'
 							--AND ISNULL(LTRIM(RTRIM(CWSN.AccountNo)),'') != ''
 							--AND ISNULL(CWSN.BankId,0) != 0

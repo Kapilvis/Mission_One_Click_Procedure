@@ -1,6 +1,6 @@
-﻿USE [SchoolEducationPortal3.0_PS]
+﻿USE [SchoolEducationPortal3.0_PS_11_09_26]
 GO
-/****** Object:  StoredProcedure [dbo].[Usp_TrnMissionOneClickBudgetAllocation_Insert]    Script Date: 22-12-2026 17:37:53 ******/
+/****** Object:  StoredProcedure [dbo].[Usp_TrnMissionOneClickBudgetAllocation_Insert]    Script Date: 22-12-2026 17:52:21 ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -18,7 +18,8 @@ ALTER PROC [dbo].[Usp_TrnMissionOneClickBudgetAllocation_Insert]
 @TotalBudgetRequested  DECIMAL(18,2) ,
 @RequestedByOfficeCode Varchar(12) ,
 @RequestedByIP Varchar(50),
-@RequestedByLoginId Varchar(50)
+@RequestedByLoginId Varchar(50),
+@OfficeTypeLevelId INT  -- CWSN district level (Kapil, 2026-12): 3 = District, else HO
 AS
 BEGIN
 	DECLARE @Status VARCHAR(10) = '', @Message Varchar(250) = '';
@@ -43,7 +44,7 @@ BEGIN
         @SchemeId          = @SchemeId,
         @DistrictId        = @DistrictId,
         @OfficeTypeId      = @OfficeTypeId,
-        @OfficeTypeLevelId = 0;
+        @OfficeTypeLevelId = @OfficeTypeLevelId;  -- was 0 (Kapil, 2026-12)
 	-- 3. Brake into value Varivables
     DECLARE @DB_EligibleStudents INT,
             @DB_BudgetAsPerEligiblity DECIMAL(18,2),
@@ -148,6 +149,56 @@ BEGIN
 				END
 			END
 
+			-- ============= START CWSN DISTRICT LEVEL (OfficeTypeLevelId = 3): centralized budget check + auto verify (Kapil, 2026-12) =============
+			IF(@SchemeTypeId = 2)
+			BEGIN
+				DECLARE @CWSNSchemeCode VARCHAR(50) = '', @CWSNAvailableBudget DECIMAL(18,2) = 0;
+				SELECT @CWSNSchemeCode = SS.SpecialSchemeCode FROM MstSSSpecialScheme SS WITH(NOLOCK) WHERE SS.SpecialSchemeId = @SchemeId;
+
+				IF(@CWSNSchemeCode IN ('CWSN9TO12', 'CWSN1TO8') AND @OfficeTypeLevelId = 3)
+				BEGIN
+					SET @CWSNAvailableBudget = [dbo].[Fn_TrnMissionOneClick_GetCurrentlyAvailableBudget](@AcademicYearId, @SchemeTypeId, @SchemeId);
+
+					IF(@CWSNAvailableBudget <= 0)
+					BEGIN
+						SET @Status = 'Error';
+						SET @Message = 'Centralized budget is not available for this scheme. Please contact Head Office.';
+						SELECT @Status AS [Status], @Message AS [Message];
+						RETURN;
+					END
+					IF(@CWSNAvailableBudget < @TotalBudgetRequested)
+					BEGIN
+						SET @Status = 'Error';
+						SET @Message = 'Insufficient centralized budget for this scheme. Requested: ' + FORMAT(@TotalBudgetRequested, 'N2')
+							+ ' INR, Available: ' + FORMAT(@CWSNAvailableBudget, 'N2')
+							+ ' INR. You can raise a request of up to ' + FORMAT(@CWSNAvailableBudget, 'N2') + ' INR.';
+						SELECT @Status AS [Status], @Message AS [Message];
+						RETURN;
+					END
+
+					BEGIN TRANSACTION
+						INSERT INTO TrnMissionOneClickBudgetAllocation (
+							AcademicYearId ,SchemeTypeId ,SchemeId ,DistrictId ,OfficeTypeId
+							,TotalEligibleStudents ,TotalBudgetAsPerEligiblity ,TotalBudgetAlreadyAlloted ,TotalBudgetRequested
+							,IsActive ,BudgetRequestStatus ,RequestedByOfficeCode ,RequestedOn ,RequestedByIP ,RequestedByLoginId
+							,RequestedVerifyByOfficeCode ,RequestedVerifyOn ,RequestedVerifyByIP ,VerificationRemark
+						)
+						VALUES (
+							@AcademicYearId ,@SchemeTypeId ,@SchemeId ,@DistrictId ,@OfficeTypeId
+							,@TotalEligibleStudents ,@TotalBudgetAsPerEligiblity ,@TotalBudgetAlreadyAlloted ,@TotalBudgetRequested
+							,1 ,2  -- Verified (auto, centralized budget available)
+							,@RequestedByOfficeCode ,GETDATE() ,@RequestedByIP ,@RequestedByLoginId
+							,@RequestedByOfficeCode ,GETDATE() ,@RequestedByIP ,''
+						)
+						SET @Status = 'Ok';
+						SET @Message = 'New Budget Request Successfully Registered!';
+					COMMIT;
+					SELECT @Status AS [Status], @Message AS [Message];
+					RETURN;
+				END
+			END
+			-- ============= END CWSN DISTRICT LEVEL =============
+
 			BEGIN TRANSACTION
 
 					INSERT INTO TrnMissionOneClickBudgetAllocation (
@@ -167,7 +218,7 @@ BEGIN
 			COMMIT;
 	END TRY
 	BEGIN CATCH
-		ROLLBACK TRANSACTION
+		IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;  -- Kapil, 30-11-2026
 		SET @Status = 'Error';
 		SET @Message = ERROR_MESSAGE();
 	END CATCH

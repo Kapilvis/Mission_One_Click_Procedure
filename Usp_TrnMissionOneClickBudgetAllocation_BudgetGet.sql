@@ -1,6 +1,6 @@
-﻿USE [SchoolEducationPortal3.0_PS]
+﻿USE [SchoolEducationPortal3.0_PS_11_09_26]
 GO
-/****** Object:  StoredProcedure [dbo].[Usp_TrnMissionOneClickBudgetAllocation_BudgetGet]    Script Date: 22-12-2026 17:36:56 ******/
+/****** Object:  StoredProcedure [dbo].[Usp_TrnMissionOneClickBudgetAllocation_BudgetGet]    Script Date: 22-12-2026 17:51:27 ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -218,8 +218,45 @@ SET NOCOUNT ON;
 		-- ============= START FOR CWSN SCHEME DISTRIBUTION 9 TO 12 Scheme =============
 		ELSE IF (@SchemeCode = 'CWSN9TO12')
 		BEGIN
-			-- ============= START For CWSN STATE ADMIN User =============
-			IF(@OfficeTypeId = 4 ) 
+			-- ============= START For CWSN DISTRICT LEVEL (DEO / DPC as per mapping) User: OfficeTypeLevelId = 3 =============
+			IF(@OfficeTypeLevelId = 3)
+			BEGIN
+				SELECT @TotalAllotedbudget = ISNULL(SUM(BUDGET.TotalBudgetRequested),0) FROM TrnMissionOneClickBudgetAllocation BUDGET 
+				WHERE 
+					BUDGET.BudgetRequestStatus in(1,2) 
+					AND BUDGET.IsActive = 1
+					AND BUDGET.OfficeTypeId = @OfficeTypeId
+					AND BUDGET.DistrictId = @DistrictId  -- District filter
+					AND BUDGET.SchemeTypeId = @SchemeTypeId
+					AND BUDGET.SchemeId = @SchemeId
+					AND BUDGET.AcademicYearId = @AcademicYearId;
+				SELECT 
+					Count(CWSN.StudentSamagraId) AS TotalEligibleStudents,
+					SUM(CWSN.TransportationAllowance + CWSN.BrailleStationeryMaterialAllowance
+					+ CWSN.EscortAllowance + CWSN.ReaderAllowance + CWSN.StipendAllowance) AS TotalBudgetAsPerEligiblity,
+					@TotalAllotedbudget AS TotalBudgetAlreadyAlloted,
+					CAST( SUM(CWSN.TransportationAllowance + CWSN.BrailleStationeryMaterialAllowance
+					+ CWSN.EscortAllowance + CWSN.ReaderAllowance + CWSN.StipendAllowance) - @TotalAllotedbudget AS decimal) AS TotalBudgetToBeRequired
+				FROM 
+					TrnSchemeCWSNDistribution CWSN
+					INNER JOIN MstSchoolRegistration SRD ON SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId  -- District filter
+				WHERE  
+					CWSN.IsActive =1 
+					AND CWSN.SanctionStatus = 2
+					AND CWSN.VerificationStatusId = 2
+					and CWSN.AcademicYear = @AcademicYearId
+					and cast(ISNULL(CWSN.StudentSamagraId, 0) AS INT )!= 0
+					AND CWSN.ClassId BETWEEN 9 AND 12
+					AND CWSN.CertificateIssueAuthorityID = 1
+					AND (CWSN.TransportationAllowance + 
+						 CWSN.BrailleStationeryMaterialAllowance +
+						 CWSN.EscortAllowance +
+						 CWSN.ReaderAllowance + 
+						 CWSN.StipendAllowance) != 0 
+			END
+			-- ============= END For CWSN DISTRICT LEVEL (DEO / DPC as per mapping) User =============
+			-- ============= START For CWSN STATE (HO / CPI) User =============
+			ELSE IF(@OfficeTypeLevelId = 1)  -- HO / State level (Kapil, 2026-12)
 			BEGIN
 				SELECT @TotalAllotedbudget = ISNULL(SUM(BUDGET.TotalBudgetRequested),0) FROM TrnMissionOneClickBudgetAllocation BUDGET  
 				WHERE 
@@ -252,15 +289,50 @@ SET NOCOUNT ON;
 						 CWSN.ReaderAllowance + 
 						 CWSN.StipendAllowance) != 0 
 			END
-			-- ============= END For CWSN STATE ADMIN User =============
-
+			-- ============= END For CWSN STATE (HO / CPI) User =============
 		END
 		-- ============= End FOR CWSN SCHEME DISTRIBUTION 9 TO 12 Scheme =============
 		-- ============= START FOR CWSN SCHEME DISTRIBUTION 1 TO 8 Scheme =============
 		ELSE IF (@SchemeCode = 'CWSN1TO8')
 		BEGIN
-			-- ============= START For CWSN STATE RSK ADMIN User =============
-			IF(@OfficeTypeId = 4 ) 
+			-- ============= START For CWSN DISTRICT LEVEL (DEO / DPC as per mapping) User: OfficeTypeLevelId = 3 =============
+			IF(@OfficeTypeLevelId = 3)
+			BEGIN
+				SELECT @TotalAllotedbudget = ISNULL(SUM(BUDGET.TotalBudgetRequested),0) FROM TrnMissionOneClickBudgetAllocation BUDGET 
+				WHERE 
+					BUDGET.BudgetRequestStatus in(1,2) 
+					AND BUDGET.IsActive = 1
+					AND BUDGET.OfficeTypeId = @OfficeTypeId
+					AND BUDGET.DistrictId = @DistrictId  -- District filter
+					AND BUDGET.SchemeTypeId = @SchemeTypeId
+					AND BUDGET.SchemeId = @SchemeId
+					AND BUDGET.AcademicYearId = @AcademicYearId;
+				SELECT 
+					Count(CWSN.StudentSamagraId) AS TotalEligibleStudents,
+					SUM(CWSN.TransportationAllowance + CWSN.EscortAllowance +
+					CWSN.ReaderAllowance + CWSN.StipendAllowance) AS TotalBudgetAsPerEligiblity,
+					@TotalAllotedbudget AS TotalBudgetAlreadyAlloted,
+					CAST( SUM(CWSN.TransportationAllowance + CWSN.EscortAllowance + 
+					CWSN.ReaderAllowance + CWSN.StipendAllowance) - @TotalAllotedbudget AS decimal) AS TotalBudgetToBeRequired
+				FROM 
+					TrnSchemeCWSNDistribution CWSN
+					INNER JOIN MstSchoolRegistration SRD ON SRD.UdiceCode = CWSN.SchoolUdiceCode AND SRD.DistrictId = @DistrictId  -- District filter
+				WHERE  
+					CWSN.IsActive =1 
+					AND CWSN.SanctionStatus = 2
+					AND CWSN.VerificationStatusId = 2
+					and CWSN.AcademicYear = @AcademicYearId
+					and cast(ISNULL(CWSN.StudentSamagraId, 0) AS INT )!= 0
+					AND CWSN.ClassId BETWEEN 1 AND 8
+					AND CWSN.CertificateIssueAuthorityID = 1
+					AND (CWSN.TransportationAllowance + 
+						 CWSN.EscortAllowance +
+						 CWSN.ReaderAllowance + 
+						 CWSN.StipendAllowance) != 0 
+			END
+			-- ============= END For CWSN DISTRICT LEVEL (DEO / DPC as per mapping) User =============
+			-- ============= START For CWSN STATE (HO / CPI) User =============
+			ELSE IF(@OfficeTypeLevelId = 1)  -- HO / State level (Kapil, 2026-12)
 			BEGIN
 				SELECT @TotalAllotedbudget = ISNULL(SUM(BUDGET.TotalBudgetRequested),0) FROM TrnMissionOneClickBudgetAllocation BUDGET
 				WHERE 
@@ -292,8 +364,7 @@ SET NOCOUNT ON;
 						 CWSN.ReaderAllowance + 
 						 CWSN.StipendAllowance) != 0 
 			END
-			-- ============= END For CWSN STATE RSK ADMIN User =============
-
+			-- ============= END For CWSN STATE (HO / CPI) User =============
 		END
 		-- ============= End FOR CWSN SCHEME DISTRIBUTION 1 TO 8 Scheme =============
 			-- ============= START FOR Apj Kalam Scheme =============
